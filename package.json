@@ -1,0 +1,22 @@
+{
+  "name": "codex-swarm-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "start": "bun src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "build": "bun build src/server.ts src/runner.ts --target=bun --outdir=dist"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1",
+    "ajv": "8",
+    "zod": "3"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "5"
+  }
+}
