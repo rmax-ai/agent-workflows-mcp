@@ -1,0 +1,8 @@
+{
+  "briefHash": "7295751d77e62e4d784450c04cac9f3beb4385d8e44300a07c7933cafdcb0e2c",
+  "commit": "7c57f3e862efcb185320d3c786150dd3f5cefff2",
+  "evidence": "Integrated Swarm runtime and adapter attempt commits and workflow and transport campaign branches. Bun frozen install, typecheck, build, 8 source tests and 3 built MCP checks passed. Live Codex parent execution, checkpoint supervision, native turn steering, and soft/escalation budget adaptation passed. GitHub public repository creation was blocked by the installation token.",
+  "id": "v0-1",
+  "revision": 1,
+  "schema": "swarm.manual-delivery/v1"
+}
