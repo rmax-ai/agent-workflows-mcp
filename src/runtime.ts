@@ -290,6 +290,7 @@ export function createRuntime({ id, workspace, input, backend, emit }: RuntimeOp
       interrupt,
       steer,
     });
+    record({ type: "turn/queued", ...(ask.budget ? { budget: ask.budget } : {}) });
     void execute();
     return {
       async *events() {
