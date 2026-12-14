@@ -216,6 +216,7 @@ class CodexTurn implements BackendTurn {
   private done = false;
   private finalAnswer?: string;
   private assistantText = "";
+  private readonly toolFailures: NonNullable<Result["toolFailures"]>[number][] = [];
   private turnError?: string;
   private usage: Usage | null = null;
   private hasCumulativeUsage = false;
@@ -329,12 +330,17 @@ class CodexTurn implements BackendTurn {
     this.completedItems.add(id);
     if (type === "agentMessage") {
       if (typeof item.text !== "string") throw new Error("Invalid Codex assistant message text");
-      this.assistantText = item.text;
       if (item.phase === "final_answer") this.finalAnswer = item.text;
+      if (item.phase == null) this.assistantText = item.text;
     }
     this.onEvent({ type: "item/completed", item });
     if (item.status === "failed" || item.status === "declined" || item.success === false ||
         (typeof item.exitCode === "number" && item.exitCode !== 0) || record(item.result)?.isError === true) {
+      this.toolFailures.push({
+        id, type,
+        ...(typeof item.status === "string" ? { status: item.status } : {}),
+        ...(typeof item.exitCode === "number" ? { exitCode: item.exitCode } : {}),
+      });
       this.onEvent({ type: "tool/failed", item });
     }
   }
@@ -416,6 +422,7 @@ class CodexTurn implements BackendTurn {
       text: this.finalAnswer ?? this.assistantText,
       usage: this.usage,
       ...(error === undefined ? {} : { error }),
+      ...(this.toolFailures.length ? { toolFailures: [...this.toolFailures] } : {}),
     });
   }
 }

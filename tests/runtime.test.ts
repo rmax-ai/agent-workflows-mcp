@@ -104,9 +104,10 @@ test("budget policies expose usage, overrun, escalation and interruption", async
   expect((await worker.ask({ prompt: "escalate", budget: { tokens: 2, policy: "escalate" } }).result()).status).toBe("completed");
   const escalation = events.find(x => x.type === "budget/escalation");
   expect(escalation?.turnId).toBeDefined();
+  const checkpoint = runtime.swarm.checkpoint({ phase: "review" });
   runtime.queueDirective("Narrow scope");
-  runtime.queueDecision({ turnId: escalation!.turnId!, action: "narrow" });
-  expect(await runtime.swarm.checkpoint({ phase: "review" })).toEqual({
+  expect(runtime.queueDecision({ turnId: escalation!.turnId!, action: "narrow" })).toBe(true);
+  expect(await checkpoint).toEqual({
     directive: "Narrow scope",
     budgetDecisions: [{ turnId: escalation!.turnId!, action: "narrow" }],
   });
@@ -128,4 +129,17 @@ test("artifact references point to direct worker files and reject foreign refere
   await expect(artifacts.put("../escape", "bad")).rejects.toThrow();
   await symlink(join(path, "artifacts", "report.md"), join(path, "artifacts", "alias.md"));
   await expect(artifacts.id("alias.md")).rejects.toThrow();
+});
+
+test("stop resolves active and queued turns and closes admission", async () => {
+  const { agent, runtime, events, prompts } = await setup();
+  const worker = agent("stop");
+  const held = worker.ask({ prompt: "hold" });
+  const queued = worker.ask({ prompt: "must not run" });
+  while (!events.some(event => event.type === "usage")) await Bun.sleep(1);
+  await runtime.stop();
+  expect((await held.result()).status).toBe("interrupted");
+  expect((await queued.result()).status).toBe("interrupted");
+  expect(prompts).toEqual(["hold"]);
+  expect(() => worker.ask({ prompt: "too late" })).toThrow();
 });
