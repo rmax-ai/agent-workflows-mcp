@@ -73,4 +73,12 @@ bun scripts/experiments.ts budget
 - **Supervision** queues a narrower focus during active research, checks that the next research cycle uses it, and retrieves the revised report.
 - **Budget** compares a one-token soft limit and a one-token escalation limit, requests narrower coverage, and retrieves a cited partial report.
 
-To test a Codex parent, ask it to submit the full canonical JavaScript body through the configured MCP server, inspect from the returned mission ID, and fetch the final artifact. Hard interruption and process shutdown also have deterministic contract tests.
+Run the parent smoke check before starting a live experiment.
+
+```sh
+bun run smoke:parent
+```
+
+This launches an authenticated Codex parent and a local MCP server, then verifies a start, completed inspection, and matching artifact fetch. The parent uses model inference and the fixture starts zero worker turns. By default the command uses a temporary mission workspace and approval overrides scoped to this invocation. Run `bun run smoke:parent --configured` to test your existing `mcp_servers.swarm` entry and its approval settings. That mode uses the configured mission storage.
+
+Hard interruption and process shutdown also have deterministic contract tests.

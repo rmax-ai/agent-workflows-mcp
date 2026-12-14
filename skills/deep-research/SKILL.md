@@ -9,6 +9,8 @@ Read [examples/deep-research.js](../../examples/deep-research.js) from this repo
 
 ## Start and monitor
 
+Before a live run with a local Codex parent, run `bun run smoke:parent --configured` from the repository root to verify the configured MCP server and tool approvals.
+
 Call `swarm_start` with `{code, input}`. The example builds that payload from the repository root.
 
 ```js
