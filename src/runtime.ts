@@ -290,6 +290,7 @@ export function createRuntime({ id, workspace, input, backend, emit }: RuntimeOp
       interrupt,
       steer,
     });
+    record({ type: "turn/queued", ...(ask.budget ? { budget: ask.budget } : {}) });
     void execute();
     return {
       async *events() {
@@ -345,12 +346,12 @@ export function createRuntime({ id, workspace, input, backend, emit }: RuntimeOp
       const checkpointState = frozenJson(state);
       if (stopped) return { budgetDecisions: [] };
       const waiting = [...escalations];
-      const directive = directives.shift();
       publish({ type: "checkpoint", state: checkpointState });
       await waitForDecisions(waiting);
       if (stopped) return { budgetDecisions: [] };
 
       const control: Control = { budgetDecisions: [] };
+      const directive = directives.shift();
       if (directive !== undefined) control.directive = directive;
       for (const turnId of waiting) {
         const decision = decisions.get(turnId);

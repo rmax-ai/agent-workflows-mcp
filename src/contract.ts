@@ -23,6 +23,7 @@ export type TurnResult = {
   output: Json;
   usage: Usage | null;
   error?: string;
+  toolFailures?: ReadonlyArray<{ id: string; type: string; status?: string; exitCode?: number }>;
 };
 export type Steering = "accepted" | "inactive" | "unsupported";
 export type TurnEvent = { type: string; [key: string]: unknown };
