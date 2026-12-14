@@ -12,6 +12,7 @@ type MissionEvent = {
 type Inspection = {
   status: string;
   events: MissionEvent[];
+  hasMore?: boolean;
   artifacts: { name: string; id: string }[];
   output?: unknown;
   error?: string;
@@ -116,6 +117,7 @@ try {
         console.log(JSON.stringify({ action: "parent-directive-queued", swarmId }));
       }
     }
+    if (inspection.hasMore) continue;
     if (inspection.status === "completed") {
       const report = inspection.artifacts.find(x => x.name === "report.md" || x.name === "deep-research.md");
       if (!report) throw new Error("Missing report");

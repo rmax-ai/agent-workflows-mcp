@@ -29,6 +29,8 @@ async function connect() {
 type Inspect = {
   status: string;
   events: { type: string; seq: number }[];
+  nextAfter: number;
+  hasMore: boolean;
   output?: { report?: string; decision?: string };
   artifacts: { name: string; id: string }[];
 };
@@ -99,3 +101,19 @@ test("MCP stops a workflow whose JavaScript does not yield", async () => {
   await call(session, "swarm_stop", { swarmId });
   await until(session, swarmId, state => state.status === "interrupted", 10_000);
 }, 15_000);
+
+test("inspection cursors drain a burst of events without duplicates or gaps", async () => {
+  const session = await connect();
+  const { swarmId } = await call<{ swarmId: string }>(session, "swarm_start", {
+    code: `for (let index = 0; index < 107; index++) await swarm.checkpoint({ index });`,
+    input: {},
+  });
+  const first = await until(session, swarmId, state => state.status === "completed");
+  expect(first.events).toHaveLength(100);
+  expect(first.nextAfter).toBe(100);
+  expect(first.hasMore).toBe(true);
+  const last = await call<Inspect>(session, "swarm_inspect", { swarmId, after: first.nextAfter });
+  expect(last.events.map(event => event.seq)).toEqual([101, 102, 103, 104, 105, 106, 107]);
+  expect(last.nextAfter).toBe(107);
+  expect(last.hasMore).toBe(false);
+}, 12_000);

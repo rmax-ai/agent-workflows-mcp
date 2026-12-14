@@ -28,7 +28,7 @@ const args = {
 
 Only `question` is required. `rounds` is a positive integer limiting research rounds and defaults to 3. `researchBudget` applies to each research and review turn and defaults to 12,000 tokens. `synthesisBudget` applies to each synthesis turn and defaults to 8,000 tokens. Budget overrides take positive integer `tokens` and an optional `policy` of `soft`, `hard`, or `escalate`, with `soft` as the default. The workflow uses the `scout` and `analyst` model aliases for the two sessions. Set `input.model` to an available model or alias to use it for both sessions.
 
-Use the returned `swarmId` to inspect progress and newly reported events. Start with `{"swarmId":"swarm-123"}`. When the server returns a cursor, pass it as `after` on the next call.
+Use the returned `swarmId` to inspect progress and newly reported events. Start with `{"swarmId":"swarm-123"}`. Pass `nextAfter` as `after` on the next call and keep reading pages while `hasMore` is true.
 
 ```text
 swarm_inspect {"swarmId":"swarm-123","after":12}
@@ -45,7 +45,7 @@ swarm_steer {"swarmId":"swarm-123","decision":{"turnId":"turn-4","action":"narro
 swarm_stop {"swarmId":"swarm-123"}
 ```
 
-A mission directive queues for the next checkpoint. Send it while workers are active so it can shape the next decision. A top-level `turnId` sends the text to that active turn and returns the backend's acknowledgment, which may be `accepted`, `inactive`, or `unsupported`. A budget decision uses the escalation's turn ID inside `decision` and can accompany a mission directive. Use `continue` to permit work under the current scope, `narrow` to limit coverage, or `stop` to end further worker turns and report available evidence. A narrow decision can include a directive specifying what to keep. `swarm_stop` interrupts the whole mission and may leave it without a final report.
+A mission directive queues for the next checkpoint. Send it while workers are active so it can shape the next decision. A top-level `turnId` sends the text to that active turn and returns the backend's acknowledgment, which may be `accepted`, `inactive`, or `unsupported`. A budget decision uses the escalation's turn ID inside `decision` and can accompany a mission directive. Use `continue` to permit work under the current scope, `narrow` to limit coverage, or `stop` to end further worker turns and report available evidence. An escalation checkpoint waits up to 30 seconds. Include a directive with a narrowing decision to specify what to keep. `swarm_stop` interrupts the whole mission and may leave it without a final report.
 
 ## Read the report
 

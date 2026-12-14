@@ -18,12 +18,13 @@ type MissionChild = Bun.Subprocess<"ignore", "ignore", "inherit">;
 type TurnSnapshot = {
   turnId: string;
   agentId?: string;
-  status: "running" | TurnResult["status"];
+  status: "queued" | "running" | TurnResult["status"];
   usage: Usage | null;
   budget?: AskInput["budget"];
   result?: TurnResult;
 };
 
+const eventPageSize = 100;
 const stopGraceMs = 2_500;
 const replyTimeoutMs = 31_000;
 const workspaceRoot = resolve(process.env.SWARM_WORKSPACE_ROOT ||
@@ -133,7 +134,7 @@ class Mission {
     this.terminal = terminal;
     for (const resolve of this.replies.values()) resolve("inactive");
     for (const turn of this.turns.values()) {
-      if (turn.status !== "running") continue;
+      if (turn.status !== "running" && turn.status !== "queued") continue;
       const status = terminal.status === "interrupted" ? "interrupted" : "failed";
       const result: TurnResult = {
         status, text: "", output: null, usage: turn.usage, error: terminal.error,
@@ -148,8 +149,11 @@ class Mission {
     if (turnId === undefined) return;
     const turn = this.turns.get(turnId) ?? { turnId, agentId, status: "running", usage: null };
     switch (event.type) {
+      case "turn/queued":
+        this.turns.set(turnId, { ...turn, status: "queued", budget: event.budget as AskInput["budget"] });
+        break;
       case "turn/started":
-        this.turns.set(turnId, turn);
+        this.turns.set(turnId, { ...turn, status: "running" });
         break;
       case "usage":
         this.turns.set(turnId, { ...turn, usage: event.usage as Usage });
@@ -171,16 +175,21 @@ class Mission {
   async inspect(after: number) {
     const artifacts = await listArtifacts(this.workspace, this.id);
     const turns = [...this.turns.values()];
-    const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    let usage: Usage | null = null;
     for (const turn of turns) {
       if (!turn.usage) continue;
+      usage ??= { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
       usage.inputTokens += turn.usage.inputTokens;
       usage.outputTokens += turn.usage.outputTokens;
       usage.totalTokens += turn.usage.totalTokens;
     }
+    const events = this.events.slice(after, after + eventPageSize);
+    const nextAfter = events.at(-1)?.seq ?? after;
     return {
       status: this.status,
-      events: this.events.slice(after),
+      events,
+      nextAfter,
+      hasMore: nextAfter < this.events.length,
       turns,
       usage,
       artifacts,
@@ -268,6 +277,7 @@ server.registerTool("swarm_start", {
 
 server.registerTool("swarm_inspect", {
   description: "Inspect mission state and events after the exclusive sequence cursor.",
+  annotations: { readOnlyHint: true, openWorldHint: false },
   inputSchema: { swarmId: id, after: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() },
 }, ({ swarmId, after = 0 }) => reply(() => missionFor(swarmId).inspect(after)));
 
@@ -292,6 +302,7 @@ server.registerTool("swarm_stop", {
 
 server.registerTool("swarm_artifact_get", {
   description: "Read a mission artifact as UTF-8 text or base64-encoded bytes.",
+  annotations: { readOnlyHint: true, openWorldHint: false },
   inputSchema: { swarmId: id, id },
 }, ({ swarmId, id }) => reply(async () => {
   const mission = missionFor(swarmId);
