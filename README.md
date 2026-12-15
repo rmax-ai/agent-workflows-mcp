@@ -34,20 +34,41 @@ Set `WORKFLOW_WORKSPACE_ROOT` to your previous workspace directory if you want n
 
 | Environment variable | Purpose |
 | --- | --- |
-| `WORKFLOW_WORKSPACE_ROOT` | Parent directory for private mission workspaces. Defaults to `~/.local/state/agent-workflow-runner/missions`. Each workspace contains `notes/`, `data/`, and `artifacts/`. |
+| `WORKFLOW_MISSION_POLICY` | Set to enable the Agent Swarm mode and configure its one named workflow. Leave unset for trusted inline mode. |
+| `WORKFLOW_WORKSPACE_ROOT` | In inline mode, the parent directory for private mission workspaces. Defaults to `~/.local/state/agent-workflow-runner/missions`. In Agent Swarm mode, the absolute path to the private workspace assigned to one Swarm mission. |
 | `WORKFLOW_CODEX_BIN` | Codex CLI executable, default `codex` on PATH. The backend starts `codex app-server --listen stdio://` on the first agent turn. Codex App Server ships with the OpenAI Codex CLI. [Codex App Server source](https://github.com/openai/codex/tree/main/codex-rs/app-server) |
 | `WORKFLOW_CODEX_PROXY` | Set to `1` to invoke `codex app-server proxy`. The mission owns the proxy child, and the proxy's upstream server has its own lifecycle. |
 | `WORKFLOW_SCOUT_MODEL`, `WORKFLOW_ANALYST_MODEL` | Resolve the workflow aliases `scout` and `analyst` to model names. An unset alias uses the Codex default. Other names pass through to Codex. |
 
 The workflow runs as the local user and can use Bun APIs, the filesystem, and inherited credentials. Submit code you trust to run with that access. Codex agent threads separately request `workspace-write` and `approvalPolicy: "never"`. Workflow stdout is discarded and stderr goes to the MCP client's diagnostic stream. Mission status and event history live in the current server process. Workspace files survive mission stop and MCP disconnect.
 
+## Agent Swarm mission mode
+
+Provision an exclusive workspace directory for one Swarm mission, owned by the runner user with permissions such as `0700`. Set `WORKFLOW_WORKSPACE_ROOT` to that directory. The runner uses it as the working directory and prepares `notes/`, `data/`, and `artifacts/` inside it. Keep the workspace path and its lifecycle files intact while the mission is being reconciled.
+
+Set `WORKFLOW_MISSION_POLICY` to a JSON object with exactly these five fields.
+
+| Field | Value |
+| --- | --- |
+| `name` | Nonblank workflow name, matched exactly by `workflow_start`. |
+| `codePath` | Absolute path to a regular UTF-8 file containing the JavaScript async function body. |
+| `sha256` | SHA-256 digest of the script's exact bytes, written as 64 hexadecimal digits. |
+| `inputSchema` | JSON Schema for the input object, validated with Ajv. |
+| `timeoutMs` | Launch-to-cancellation interval in milliseconds, an integer from 1 to 2,147,483,647. |
+
+Call `workflow_start` with `{name, input}`. The server validates the input and hashes the script before launching. The runner executes the body from the verified bytes. Use trusted workflow code in this mode as well.
+
+The server creates `.workflow-launch.json` exclusively with `{missionId}` before spawning the runner. The claim stays in place after completion and across reconnects. A client on the launching connection can use the other four tools with that mission ID. After process cleanup, the server atomically publishes `.workflow-result.json` with `{missionId, status}`, where status is `completed`, `failed`, or `interrupted`. Treat a claim without a matching terminal receipt as an unknown outcome and keep the workspace fenced from further launches.
+
+Creating `.swarm-stop` in the workspace blocks a pending launch and requests interruption of an active mission. The server polls for the marker about every 200 ms. The policy deadline, MCP stop, and connection shutdown use the same process cleanup path. A blocked runner gets the normal stop grace period before its process group is killed. Artifacts remain in the workspace.
+
 ## MCP tools
 
-Successful calls return JSON in a text content item. Tool errors include a JSON error message.
+Successful calls return JSON in a text content item. Tool errors include a diagnostic message.
 
 | Tool | Arguments and result |
 | --- | --- |
-| `workflow_start` | `{code, input}` starts a mission and returns `{missionId, status}` immediately after launching the runner. `code` is a JavaScript async function body with `workflow` as its sole argument. `input` is a JSON object exposed read-only as `workflow.input`. Return a JSON-serializable workflow result. |
+| `workflow_start` | Starts a mission and returns `{missionId, status}` immediately after launching the runner. Inline mode takes `{code, input}`, where `code` is a JavaScript async function body with `workflow` as its sole argument. Agent Swarm mode takes `{name, input}`. Both modes expose the JSON object `input` read-only as `workflow.input`. Return a JSON-serializable workflow result. |
 | `workflow_inspect` | `{missionId, after?}` returns status, events, turn summaries, aggregate usage, artifact references, and terminal output or error when present. The first event has sequence `1`. Poll with `nextAfter` as the exclusive `after` cursor. Drain pages while `hasMore` is true. Turn summaries and usage always cover the whole mission. |
 | `workflow_steer` | `{missionId, text}` queues a directive. `{missionId, decision: {turnId, action}}` queues a budget decision for a pending escalation. `action` is `continue`, `narrow`, or `stop`. You can include a directive with a decision. A queue operation returns `queued` or `inactive`. `{missionId, turnId, text}` waits for native turn steering and returns `accepted`, `inactive`, or `unsupported`. |
 | `workflow_stop` | `{missionId}` requests interruption and waits for process exit. A blocked runner and local descendants are killed when the grace period expires. Stopped missions remain inspectable. |
