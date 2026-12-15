@@ -1,7 +1,12 @@
+import { dlopen } from "bun:ffi";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { constants as fs } from "node:fs";
+import { open } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type {
-  AgentConfig, AskInput, Backend, BackendSession, BackendTurn, Steering, TurnEvent,
+  AgentConfig, AskInput, Backend, BackendSession, BackendTurn, Json, Steering, TurnEvent,
   TurnResult, Usage,
 } from "./contract";
 
@@ -11,10 +16,14 @@ type Pending = {
   method: string;
   resolve: (value: Fields) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
 };
 
 const rpcTimeoutMs = 30_000;
+const metadataTimeoutMs = 500;
+const sectionLookupMs = 1_200;
+const metadataDrainMs = 1_800;
+const sectionName = "Swarm";
 const maxFrameLength = 16 * 1024 * 1024;
 const zeroUsage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 const turnMethods = new Set([
@@ -47,6 +56,13 @@ function textInput(text: string) {
   return [{ type: "text", text, text_elements: [] }];
 }
 
+function shortText(value: unknown, limit: number): string {
+  if (typeof value !== "string") return "";
+  const line = value.replace(/[\s\p{Cc}]+/gu, " ").trim();
+  if (line.length <= limit) return line;
+  return line.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, "").trimEnd() + "…";
+}
+
 function usageBreakdown(value: unknown): Usage {
   const { inputTokens, outputTokens, totalTokens } = requiredRecord(value, "token usage breakdown");
   if (typeof inputTokens !== "number" || typeof outputTokens !== "number" ||
@@ -74,6 +90,8 @@ class AppServer {
   private frame = "";
   private failure?: Error;
   private killTimer?: ReturnType<typeof setTimeout>;
+  private codexHome = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
+  private swarmSection?: Promise<string>;
 
   constructor() {
     const args = process.env.SWARM_CODEX_PROXY === "1"
@@ -106,23 +124,33 @@ class AppServer {
   }
 
   private async initialize() {
-    await this.rpc("initialize", {
+    const response = await this.rpc("initialize", {
       clientInfo: { name: "codex-swarm-mcp", title: "Codex Swarm MCP", version: "0.1.0" },
       capabilities: null,
     });
+    if (typeof response.codexHome === "string" && isAbsolute(response.codexHome)) {
+      this.codexHome = response.codexHome;
+    }
     this.send({ method: "initialized" });
   }
 
-  rpc(method: string, params: Fields): Promise<Fields> {
+  rpc(method: string, params: Fields, optionalTimeoutMs?: number): Promise<Fields> {
     return new Promise((resolve, reject) => {
       if (this.failure) {
         reject(this.failure);
         return;
       }
       const id = ++this.nextId;
-      const timer = setTimeout(() => {
-        this.fail(new Error(`Codex ${method} timed out after ${rpcTimeoutMs} ms`));
-      }, rpcTimeoutMs);
+      const timeout = optionalTimeoutMs ?? rpcTimeoutMs;
+      const timer = timeout === 0 ? undefined : setTimeout(() => {
+        const error = new Error(`Codex ${method} timed out after ${timeout} ms`);
+        if (optionalTimeoutMs === undefined) {
+          this.fail(error);
+        } else {
+          this.pending.delete(id);
+          reject(error);
+        }
+      }, timeout);
       this.pending.set(id, { method, resolve, reject, timer });
       try {
         this.send({ id, method, params });
@@ -130,6 +158,58 @@ class AppServer {
         this.fail(new Error(`Codex ${method}: ${message(error)}`));
       }
     });
+  }
+
+  section(): Promise<string> {
+    return this.swarmSection ??= this.findOrCreateSection();
+  }
+
+  private async findOrCreateSection(): Promise<string> {
+    const deadline = performance.now() + sectionLookupMs;
+    const lock = await open(join(this.codexHome, ".swarm-section.lock"),
+      fs.O_CREAT | fs.O_RDWR | fs.O_NOFOLLOW, 0o600);
+    try {
+      // The kernel releases this lock when the descriptor closes or the runner exits.
+      const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+        flock: { args: ["int", "int"], returns: "int" },
+      });
+      try {
+        const lockExclusiveNonblocking = 2 | 4;
+        while (libc.symbols.flock(lock.fd, lockExclusiveNonblocking) !== 0) {
+          if (this.failure || performance.now() >= deadline) throw new Error("Swarm section lock unavailable");
+          await Bun.sleep(25);
+        }
+      } finally {
+        libc.close();
+      }
+
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) throw new Error("Swarm section lookup timed out");
+        const page = await this.rpc("threadSection/list", { cursor, limit: 100 },
+          Math.min(remaining, metadataTimeoutMs));
+        if (!Array.isArray(page.data)) throw new Error("Invalid Codex thread section list");
+        for (const entry of page.data) {
+          const section = requiredRecord(entry, "thread section");
+          const name = identifier(section.name, "section name");
+          const id = identifier(section.id, "section ID");
+          if (name === sectionName) return id;
+        }
+        cursor = page.nextCursor == null ? null : identifier(page.nextCursor, "section cursor");
+        if (cursor && seen.has(cursor)) throw new Error("Repeated Codex section cursor");
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+
+      // Retain the lock until the create is acknowledged or the connection closes.
+      // A timeout cannot tell us whether the server will still commit the create.
+      const response = await this.rpc("threadSection/create", { name: sectionName }, 0);
+      return identifier(requiredRecord(response.section, "created section").id, "section ID");
+    } finally {
+      if (this.failure) await this.exited;
+      await lock.close();
+    }
   }
 
   private send(envelope: Fields) {
@@ -237,7 +317,7 @@ class CodexTurn implements BackendTurn {
     signal.addEventListener("abort", this.abort, { once: true });
   }
 
-  async start(input: AskInput, effort: AgentConfig["effort"]): Promise<void> {
+  async start(input: AskInput, effort: AgentConfig["effort"], onStarted: () => void): Promise<void> {
     if (this.signal.aborted) {
       this.finish("interrupted");
       return;
@@ -249,6 +329,7 @@ class CodexTurn implements BackendTurn {
       if (this.done) return;
       const turn = requiredRecord(response.turn, "turn/start turn");
       this.id = identifier(turn.id, "turn/start turn ID");
+      onStarted();
       for (const event of this.buffered) {
         if (this.done) break;
         if (event.turnId === this.id) this.handle(event.method, event.fields);
@@ -427,12 +508,35 @@ class CodexTurn implements BackendTurn {
   }
 }
 
-export function createCodexBackend(): Backend {
+export function createCodexBackend(missionId: string, input: Readonly<Record<string, Json>>): Backend {
+  const label = shortText(input.title, 100) || shortText(input.question, 100);
+  const mission = missionId.slice(0, 8);
   let server: AppServer | undefined;
-  let closed = false;
+  let closing: Promise<void> | undefined;
+  const metadataWork = new Set<Promise<void>>();
+
+  function trackMetadata(work: Promise<void>) {
+    metadataWork.add(work);
+    void work.then(() => { metadataWork.delete(work); });
+  }
+
+  async function setThreadMetadata(
+    app: AppServer, turn: CodexTurn, method: string, params: Fields,
+  ) {
+    try {
+      await app.rpc(method, params, metadataTimeoutMs);
+    } catch (error) {
+      if (!(error instanceof RpcError) || error.code === -32601 ||
+          !/thread not found|no rollout found|thread (?:is )?not (?:yet )?persisted/i.test(error.reason)) return;
+      // The first turn can start before its rollout is materialized.
+      await turn.result;
+      await app.rpc(method, params, metadataTimeoutMs).catch(() => {});
+    }
+  }
+
   return {
     async open(config, workspace): Promise<BackendSession> {
-      if (closed) throw new Error("Codex backend closed");
+      if (closing) throw new Error("Codex backend closed");
       const app = server ??= new AppServer();
       await app.ready;
       const model = config.model === "scout" ? process.env.SWARM_SCOUT_MODEL || undefined :
@@ -443,20 +547,43 @@ export function createCodexBackend(): Backend {
       });
       const threadId = identifier(requiredRecord(response.thread, "thread/start thread").id, "thread ID");
       let total = zeroUsage;
+      let firstPrompt: string | undefined;
+      let metadataStarted = false;
       return {
         async start(input, onEvent, signal) {
-          if (closed) throw new Error("Codex backend closed");
+          if (closing) throw new Error("Codex backend closed");
           if (app.turns.has(threadId)) throw new Error("Codex session already has an active turn");
+          firstPrompt ??= shortText(input.prompt, 100);
           const turn = new CodexTurn(app, threadId, onEvent, signal, total, usage => { total = usage; });
           app.turns.set(threadId, turn);
-          await turn.start(input, config.effort);
+          await turn.start(input, config.effort, () => {
+            if (metadataStarted) return;
+            metadataStarted = true;
+            const name = `${label || firstPrompt || "Swarm mission"} · ${mission} · ${shortText(config.id, 32)}`;
+            trackMetadata(setThreadMetadata(app, turn, "thread/name/set", { threadId, name }));
+            trackMetadata(app.section().then(sectionId =>
+              setThreadMetadata(app, turn, "thread/section/move", { threadId, sectionId }),
+            ).catch(() => {}));
+          });
           return turn;
         },
       };
     },
     close() {
-      closed = true;
-      return server?.close();
+      return closing ??= (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          if (metadataWork.size) {
+            await Promise.race([
+              Promise.all(metadataWork),
+              new Promise<void>(resolve => { timer = setTimeout(resolve, metadataDrainMs); }),
+            ]);
+          }
+        } finally {
+          clearTimeout(timer);
+          await server?.close();
+        }
+      })();
     },
   };
 }

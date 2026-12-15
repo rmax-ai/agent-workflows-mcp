@@ -1,0 +1,209 @@
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Json, MissionCommand, MissionMessage } from "../src/contract";
+
+const runner = fileURLToPath(new URL("../src/runner.ts", import.meta.url));
+const workflow = `
+  const agents = swarm.input.agents.map(id =>
+    swarm.agent({ id, model: "scout", instructions: id }));
+  return await Promise.all(agents.map(async agent => {
+    const first = await agent.ask({ prompt: "First prompt\\nwith context" }).result();
+    const second = await agent.ask({ prompt: "Follow-up" }).result();
+    return [first.error ?? first.status, second.error ?? second.status];
+  }));
+`;
+
+const stub = String.raw`
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
+
+const home = process.env.STUB_HOME;
+const unsupported = process.env.STUB_UNSUPPORTED === "1";
+const section = { id: "swarm-section", name: "Swarm" };
+const sectionFile = join(home, "section");
+const log = join(home, "rpc.ndjson");
+const workspace = process.cwd();
+const threads = new Map();
+const emit = message => console.log(JSON.stringify(message));
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) continue;
+  appendFileSync(log, JSON.stringify({ workspace, method, params }) + "\n");
+  const reply = (result = {}) => emit({ id, result });
+  const reject = (code, message) => emit({ id, error: { code, message } });
+  const thread = threads.get(params.threadId);
+  switch (method) {
+    case "initialize":
+      reply({ codexHome: home });
+      break;
+    case "thread/start": {
+      const threadId = basename(workspace) + "/" + params.developerInstructions;
+      threads.set(threadId, { turns: 0, persisted: false, pendingMetadata: new Set() });
+      reply({ thread: { id: threadId } });
+      break;
+    }
+    case "turn/start": {
+      const turnId = String(++thread.turns);
+      reply({ turn: { id: turnId, status: "inProgress" } });
+      const complete = () => {
+        thread.persisted = true;
+        emit({ method: "turn/completed", params: {
+          threadId: params.threadId, turn: { id: turnId, status: "completed", items: [] },
+        } });
+      };
+      if (turnId === "1" && params.threadId.endsWith("/delayed")) {
+        thread.complete = complete;
+      } else if (turnId === "1" && params.threadId.endsWith("/timeout")) {
+        setTimeout(complete, 650);
+      } else {
+        complete();
+      }
+      break;
+    }
+    case "threadSection/list":
+      if (unsupported) {
+        reject(-32601, "Method not found");
+      } else if (params.cursor === null) {
+        reply({ data: [{ id: "user-section", name: "Personal" }], nextCursor: "second" });
+      } else if (params.cursor === "second") {
+        reply({ data: existsSync(sectionFile) ? [section] : [], nextCursor: null });
+      } else {
+        reject(-32602, "Unexpected cursor");
+      }
+      break;
+    case "threadSection/create":
+      // Capture the absent state before committing so overlapping initial lookups
+      // can race even though the fixture uses a single file as its store.
+      if (existsSync(sectionFile)) throw new Error("Swarm already exists");
+      setTimeout(() => {
+        writeFileSync(sectionFile, "", { flag: "wx" });
+        reply({ section });
+      }, 100);
+      break;
+    case "thread/name/set":
+    case "thread/section/move":
+      if (params.threadId.endsWith("/timeout")) break;
+      if (!thread.persisted) {
+        reject(-32602, "no rollout found for thread id " + params.threadId);
+        thread.pendingMetadata.add(method);
+        if (thread.pendingMetadata.size === 2) thread.complete();
+      } else {
+        reply();
+      }
+      break;
+    default:
+      reject(-32601, "Method not found");
+  }
+}
+`;
+
+async function fixture(unsupported = false) {
+  const home = await mkdtemp(join(tmpdir(), "swarm-codex-test-"));
+  const executable = join(home, "codex-stub");
+  await writeFile(executable, `#!${process.execPath}\n${stub}`, { mode: 0o700 });
+  async function mission(id: string, input: Record<string, Json>) {
+    const workspace = join(home, id);
+    await mkdir(workspace);
+    const terminal = Promise.withResolvers<Extract<MissionMessage, { kind: "terminal" }>>();
+    const start: MissionCommand = { kind: "start", id, code: workflow, input };
+    const child = Bun.spawn([process.execPath, runner], {
+      cwd: workspace,
+      env: {
+        ...process.env, STUB_HOME: home,
+        SWARM_CODEX_BIN: executable, SWARM_CODEX_PROXY: "0", STUB_UNSUPPORTED: unsupported ? "1" : "0",
+      },
+      stdin: "ignore", stdout: "ignore", stderr: "inherit",
+      ipc(message: MissionMessage) {
+        if (message.kind === "terminal") terminal.resolve(message);
+      },
+      timeout: 4_000,
+    });
+    try {
+      child.send(start);
+      expect(await Promise.race([
+        terminal.promise,
+        child.exited.then(code => { throw new Error(`Mission exited before reporting a result (${code})`); }),
+      ])).toEqual({
+        kind: "terminal",
+        status: "completed",
+        output: (input.agents as string[]).map(() => ["completed", "completed"]),
+      });
+    } finally {
+      child.disconnect();
+      await child.exited;
+    }
+    return workspace;
+  }
+  async function requests() {
+    return (await readFile(join(home, "rpc.ndjson"), "utf8")).trim().split("\n").map(line =>
+      JSON.parse(line) as {
+        workspace: string;
+        method: string;
+        params: Record<string, string> & { cursor?: string | null };
+      });
+  }
+  return { mission, requests, cleanup: () => rm(home, { recursive: true, force: true }) };
+}
+
+test("concurrent mission runners share a paginated Swarm section and title their reusable workers", async () => {
+  const fx = await fixture();
+  try {
+    const missions = await Promise.allSettled([
+      fx.mission("cafef00d-1", { title: "  Survey\n the\t evidence ", question: "ignored", agents: ["reader", "delayed"] }),
+      fx.mission("b01df00d-2", { title: false, question: "Compare sources", agents: ["reviewer"] }),
+    ]);
+    const workspaces = missions.map(mission => {
+      if (mission.status === "rejected") throw mission.reason;
+      return mission.value;
+    });
+    const requests = await fx.requests();
+    expect(requests.filter(r => r.method === "threadSection/create").map(r => r.params))
+      .toEqual([{ name: "Swarm" }]);
+    for (const workspace of workspaces) {
+      const calls = requests.filter(r => r.workspace === workspace);
+      expect(calls.filter(r => r.method === "threadSection/list").map(r => r.params.cursor))
+        .toEqual([null, "second"]);
+      for (const { params } of calls.filter(r => r.method === "thread/start")) {
+        expect(params).toMatchObject({ cwd: workspace, approvalPolicy: "never", sandbox: "workspace-write" });
+        const agent = params.developerInstructions;
+        const mission = basename(workspace);
+        const threadId = `${mission}/${agent}`;
+        const threadCalls = calls.filter(r => r.params.threadId === threadId);
+        expect(threadCalls[0].method).toBe("turn/start");
+        const titles = threadCalls.filter(r => r.method === "thread/name/set").map(r => r.params.name);
+        const title = mission.startsWith("cafe") ? "Survey the evidence" : "Compare sources";
+        const expected = `${title} · ${mission.slice(0, 8)} · ${agent}`;
+        expect(titles).toEqual(agent === "delayed" ? [expected, expected] : [expected]);
+        const moves = threadCalls.filter(r => r.method === "thread/section/move");
+        expect(moves.map(r => r.params.sectionId))
+          .toEqual(Array(agent === "delayed" ? 2 : 1).fill("swarm-section"));
+        expect(threadCalls.filter(r => r.method === "turn/start")).toHaveLength(2);
+      }
+      expect(calls.filter(r => r.method === "thread/start")).toHaveLength(workspace === workspaces[0] ? 2 : 1);
+    }
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test("unsupported sections and an unanswered title RPC leave subsequent worker turns usable", async () => {
+  const fx = await fixture(true);
+  try {
+    await fx.mission("12345678-3", { title: " ", agents: ["reader", "timeout"] });
+    const requests = await fx.requests();
+    expect(requests.filter(r => r.method === "threadSection/list")).toHaveLength(1);
+    expect(requests.some(r => r.method === "threadSection/create" || r.method === "thread/section/move")).toBe(false);
+    expect(requests.filter(r => r.method === "thread/name/set").map(r => r.params.name).sort()).toEqual([
+      "First prompt with context · 12345678 · reader",
+      "First prompt with context · 12345678 · timeout",
+    ]);
+    expect(requests.filter(r => r.method === "turn/start")).toHaveLength(4);
+  } finally {
+    await fx.cleanup();
+  }
+});

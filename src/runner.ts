@@ -39,7 +39,7 @@ function finish(result: Terminal): Promise<void> {
 
 async function start(command: Extract<MissionCommand, { kind: "start" }>) {
   try {
-    backend = createCodexBackend();
+    backend = createCodexBackend(command.id, command.input);
     runtime = createRuntime({
       id: command.id,
       workspace: process.cwd(),
