@@ -69,7 +69,7 @@ class Mission {
 
   constructor(
     readonly id: string, readonly workspace: string, code: string, input: Record<string, Json>,
-    policy?: MissionPolicy,
+    policy?: MissionPolicy, persist?: boolean,
   ) {
     const drained = Promise.withResolvers<void>();
     this.child = Bun.spawn({
@@ -107,7 +107,9 @@ class Mission {
         });
       }
     });
-    if (!this.send({ kind: "start", id, code, input })) this.scheduleKill();
+    if (!this.send({ kind: "start", id, code, input, ...(persist === undefined ? {} : { persist }) })) {
+      this.scheduleKill();
+    }
     if (policy) {
       this.deadlineTimer = setTimeout(() => { void this.stop("Workflow deadline exceeded"); }, policy.timeoutMs);
       this.scheduleStopPoll(policy);
@@ -310,9 +312,12 @@ function assertCanStart() {
   if (process.platform === "win32") throw new Error("Missions require POSIX process groups");
 }
 
-function launch(missionId: string, workspace: string, code: string, input: Record<string, unknown>, policy?: MissionPolicy) {
+function launch(
+  missionId: string, workspace: string, code: string, input: Record<string, unknown>,
+  policy?: MissionPolicy, persist?: boolean,
+) {
   assertCanStart();
-  const mission = new Mission(missionId, workspace, code, input as Record<string, Json>, policy);
+  const mission = new Mission(missionId, workspace, code, input as Record<string, Json>, policy, persist);
   missions.set(missionId, mission);
   return { missionId, status: mission.status };
 }
@@ -344,14 +349,18 @@ if (missionPolicy) {
     join(homedir(), ".local", "state", "agent-workflow-runner", "missions"));
   server.registerTool("workflow_start", {
     description: "Start a trusted local JavaScript workflow in its own mission process.",
-    inputSchema: { code: z.string(), input: z.record(z.unknown()) },
-  }, ({ code, input }) => reply(async () => {
+    inputSchema: {
+      code: z.string(),
+      input: z.record(z.unknown()),
+      persist: z.boolean().optional().describe("Save this mission's worker threads in Codex. Defaults to false."),
+    },
+  }, ({ code, input, persist }) => reply(async () => {
     assertCanStart();
     const missionId = randomUUID();
     await mkdir(workspaceRoot, { recursive: true, mode: 0o700 });
     const workspace = await mkdtemp(join(workspaceRoot, `${missionId}-`));
     await Promise.all(["notes", "data", "artifacts"].map(name => mkdir(join(workspace, name), { mode: 0o700 })));
-    return launch(missionId, workspace, code, input);
+    return launch(missionId, workspace, code, input, undefined, persist);
   }));
 }
 

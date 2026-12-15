@@ -38,7 +38,7 @@ type Inspect = {
   nextAfter: number;
   hasMore: boolean;
   error?: string;
-  output?: { report?: string; decision?: string };
+  output?: { report?: string; decision?: string; ephemeral?: string };
   artifacts: { name: string; id: string }[];
 };
 
@@ -282,6 +282,53 @@ for (const method of ["workflow_stop", ".swarm-stop", "connection close"] as con
     expect(await readFile(join(fixture.root, "artifacts", "started.txt"), "utf8")).toBe("started");
   }, 12_000);
 }
+
+test("MCP forwards the top-level persistence option to worker thread creation", async () => {
+  workspace ??= await mkdtemp(join(tmpdir(), "workflow-mcp-contract-"));
+  const executable = join(workspace, "codex-stub");
+  await writeFile(executable, `#!${process.execPath}\n` + `
+    import { createInterface } from "node:readline";
+    let ephemeral;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) continue;
+      const reply = result => console.log(JSON.stringify({ id, result }));
+      switch (method) {
+        case "initialize":
+          reply({ codexHome: process.cwd() });
+          break;
+        case "thread/start":
+          ephemeral = params.ephemeral;
+          reply({ thread: { id: "worker-thread" } });
+          break;
+        case "turn/start":
+          reply({ turn: {
+            id: "worker-turn",
+            status: "completed",
+            items: [{ id: "message", type: "agentMessage", text: JSON.stringify(ephemeral) ?? "missing" }],
+          } });
+          break;
+        default:
+          console.log(JSON.stringify({ id, error: { code: -32601, message: "Method not found" } }));
+      }
+    }
+  `, { mode: 0o700 });
+  const session = await connect({ WORKFLOW_CODEX_BIN: executable, WORKFLOW_CODEX_PROXY: "0" });
+  for (const persist of [undefined, false, true]) {
+    const { missionId } = await call<{ missionId: string }>(session, "workflow_start", {
+      input: { persist: true },
+      ...(persist === undefined ? {} : { persist }),
+      code: `
+        const worker = workflow.agent({ id: "worker", model: "scout", instructions: "Read the input" });
+        const result = await worker.ask({ prompt: "Read the input" }).result();
+        if (result.status !== "completed") throw new Error(result.error ?? result.status);
+        return { ephemeral: result.text };
+      `,
+    });
+    const state = await until(session, missionId, state => state.status === "completed");
+    expect(state.output?.ephemeral).toBe(JSON.stringify(persist !== true));
+  }
+}, 12_000);
 
 test("MCP stops a workflow whose JavaScript does not yield", async () => {
   const session = await connect();

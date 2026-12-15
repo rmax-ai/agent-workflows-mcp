@@ -62,7 +62,7 @@ export interface Backend {
 }
 export type RuntimeEvent = TurnEvent & { turnId?: string; agentId?: string };
 export type MissionCommand =
-  | { kind: "start"; id: string; code: string; input: Record<string, Json> }
+  | { kind: "start"; id: string; code: string; input: Record<string, Json>; persist?: boolean }
   | { kind: "directive"; requestId: string; text?: string; decision?: BudgetDecision }
   | { kind: "steer"; requestId: string; turnId: string; text: string }
   | { kind: "stop" };
