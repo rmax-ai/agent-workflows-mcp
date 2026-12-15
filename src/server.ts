@@ -214,7 +214,10 @@ class Mission {
   }
 
   async inspect(after: number) {
-    const artifacts = await listArtifacts(this.workspace, this.id);
+    // Sample terminal state before reading artifacts so a concurrent completion
+    // cannot pair a completed response with a pre-publication artifact list.
+    const status = this.status;
+    const terminal = this.terminal;
     const turns = [...this.turns.values()];
     let usage: Usage | null = null;
     for (const turn of turns) {
@@ -227,15 +230,15 @@ class Mission {
     const events = this.events.slice(after, after + eventPageSize);
     const nextAfter = events.at(-1)?.seq ?? after;
     return {
-      status: this.status,
+      status,
       events,
       nextAfter,
       hasMore: nextAfter < this.events.length,
       turns,
       usage,
-      artifacts,
-      output: this.terminal?.output,
-      error: this.terminal?.error,
+      artifacts: await listArtifacts(this.workspace, this.id),
+      output: terminal?.output,
+      error: terminal?.error,
     };
   }
 
