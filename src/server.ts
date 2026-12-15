@@ -59,7 +59,9 @@ class Mission {
   private killTimer?: ReturnType<typeof setTimeout>;
   private failure?: string;
 
-  constructor(readonly id: string, readonly workspace: string, code: string, input: Record<string, Json>) {
+  constructor(
+    readonly id: string, readonly workspace: string, code: string, input: Record<string, Json>, persist?: boolean,
+  ) {
     const drained = Promise.withResolvers<void>();
     this.child = Bun.spawn({
       cmd: [process.execPath, runner],
@@ -91,7 +93,9 @@ class Mission {
       }
       clearTimeout(this.killTimer);
     });
-    if (!this.send({ kind: "start", id, code, input })) this.scheduleKill();
+    if (!this.send({ kind: "start", id, code, input, ...(persist === undefined ? {} : { persist }) })) {
+      this.scheduleKill();
+    }
   }
 
   get status() {
@@ -261,8 +265,12 @@ const decision = z.object({ turnId: nonBlank, action: z.enum(["continue", "narro
 
 server.registerTool("workflow_start", {
   description: "Start a trusted local JavaScript workflow in its own mission process.",
-  inputSchema: { code: z.string(), input: z.record(z.unknown()) },
-}, ({ code, input }) => reply(async () => {
+  inputSchema: {
+    code: z.string(),
+    input: z.record(z.unknown()),
+    persist: z.boolean().optional().describe("Save this mission's worker threads in Codex. Defaults to false."),
+  },
+}, ({ code, input, persist }) => reply(async () => {
   if (shutdown) throw new Error("MCP server is shutting down");
   if (process.platform === "win32") throw new Error("Missions require POSIX process groups");
   const missionId = randomUUID();
@@ -270,7 +278,7 @@ server.registerTool("workflow_start", {
   const workspace = await mkdtemp(join(workspaceRoot, `${missionId}-`));
   await Promise.all(["notes", "data", "artifacts"].map(name => mkdir(join(workspace, name), { mode: 0o700 })));
   if (shutdown) throw new Error("MCP server is shutting down");
-  const mission = new Mission(missionId, workspace, code, input as Record<string, Json>);
+  const mission = new Mission(missionId, workspace, code, input as Record<string, Json>, persist);
   missions.set(missionId, mission);
   return { missionId, status: mission.status };
 }));

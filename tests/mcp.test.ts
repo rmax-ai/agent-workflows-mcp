@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -12,12 +12,19 @@ afterEach(async () => {
   if (workspace) await rm(workspace, { recursive: true, force: true });
 });
 
-async function connect() {
+async function connect(codexStub?: string) {
   workspace = await mkdtemp(join(tmpdir(), "workflow-mcp-contract-"));
+  const env: Record<string, string> = { WORKFLOW_WORKSPACE_ROOT: workspace };
+  if (codexStub !== undefined) {
+    const executable = join(workspace, "codex-stub");
+    await writeFile(executable, `#!${process.execPath}\n${codexStub}`, { mode: 0o700 });
+    env.WORKFLOW_CODEX_BIN = executable;
+    env.WORKFLOW_CODEX_PROXY = "0";
+  }
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [process.env.WORKFLOW_TEST_ENTRYPOINT ?? "src/server.ts"],
-    env: { WORKFLOW_WORKSPACE_ROOT: workspace },
+    env,
     stderr: "pipe",
   });
   const session = new Client({ name: "workflow-contract", version: "0.1.0" });
@@ -31,7 +38,7 @@ type Inspect = {
   events: { type: string; seq: number }[];
   nextAfter: number;
   hasMore: boolean;
-  output?: { report?: string; decision?: string };
+  output?: { report?: string; decision?: string; ephemeral?: string };
   artifacts: { name: string; id: string }[];
 };
 
@@ -90,6 +97,50 @@ test("stdio MCP exposes five tools, delivers checkpoint steering and reads publi
   expect(last).toBeDefined();
   const next = await call<Inspect>(session, "workflow_inspect", { missionId, after: last });
   expect(next.events).toEqual([]);
+}, 12_000);
+
+test("MCP forwards the top-level persistence option to worker thread creation", async () => {
+  const session = await connect(`
+    import { createInterface } from "node:readline";
+    let ephemeral;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) continue;
+      const reply = result => console.log(JSON.stringify({ id, result }));
+      switch (method) {
+        case "initialize":
+          reply({ codexHome: process.cwd() });
+          break;
+        case "thread/start":
+          ephemeral = params.ephemeral;
+          reply({ thread: { id: "worker-thread" } });
+          break;
+        case "turn/start":
+          reply({ turn: {
+            id: "worker-turn",
+            status: "completed",
+            items: [{ id: "message", type: "agentMessage", text: JSON.stringify(ephemeral) ?? "missing" }],
+          } });
+          break;
+        default:
+          console.log(JSON.stringify({ id, error: { code: -32601, message: "Method not found" } }));
+      }
+    }
+  `);
+  for (const persist of [undefined, false, true]) {
+    const { missionId } = await call<{ missionId: string }>(session, "workflow_start", {
+      input: { persist: true },
+      ...(persist === undefined ? {} : { persist }),
+      code: `
+        const worker = workflow.agent({ id: "worker", model: "scout", instructions: "Read the input" });
+        const result = await worker.ask({ prompt: "Read the input" }).result();
+        if (result.status !== "completed") throw new Error(result.error ?? result.status);
+        return { ephemeral: result.text };
+      `,
+    });
+    const state = await until(session, missionId, state => state.status === "completed");
+    expect(state.output?.ephemeral).toBe(JSON.stringify(persist !== true));
+  }
 }, 12_000);
 
 test("MCP stops a workflow whose JavaScript does not yield", async () => {

@@ -43,7 +43,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "thread/start": {
       const threadId = basename(workspace) + "/" + params.developerInstructions;
-      threads.set(threadId, { turns: 0, persisted: false, pendingMetadata: new Set() });
+      threads.set(threadId, { turns: 0, ephemeral: params.ephemeral, persisted: false, pendingMetadata: new Set() });
       reply({ thread: { id: threadId } });
       break;
     }
@@ -51,7 +51,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const turnId = String(++thread.turns);
       reply({ turn: { id: turnId, status: "inProgress" } });
       const complete = () => {
-        thread.persisted = true;
+        thread.persisted = !thread.ephemeral;
         emit({ method: "turn/completed", params: {
           threadId: params.threadId, turn: { id: turnId, status: "completed", items: [] },
         } });
@@ -87,6 +87,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "thread/name/set":
     case "thread/section/move":
+      if (thread.ephemeral) {
+        reject(-32602, "Ephemeral thread does not support metadata");
+        break;
+      }
       if (params.threadId.endsWith("/timeout")) break;
       if (!thread.persisted) {
         reject(-32602, "no rollout found for thread id " + params.threadId);
@@ -106,11 +110,13 @@ async function fixture(unsupported = false) {
   const home = await mkdtemp(join(tmpdir(), "workflow-codex-test-"));
   const executable = join(home, "codex-stub");
   await writeFile(executable, `#!${process.execPath}\n${stub}`, { mode: 0o700 });
-  async function mission(id: string, input: Record<string, Json>) {
+  async function mission(id: string, input: Record<string, Json>, persist?: boolean) {
     const workspace = join(home, id);
     await mkdir(workspace);
     const terminal = Promise.withResolvers<Extract<MissionMessage, { kind: "terminal" }>>();
-    const start: MissionCommand = { kind: "start", id, code: workflow, input };
+    const start: MissionCommand = {
+      kind: "start", id, code: workflow, input, ...(persist === undefined ? {} : { persist }),
+    };
     const child = Bun.spawn([process.execPath, runner], {
       cwd: workspace,
       env: {
@@ -144,18 +150,38 @@ async function fixture(unsupported = false) {
       JSON.parse(line) as {
         workspace: string;
         method: string;
-        params: Record<string, string> & { cursor?: string | null };
+        params: Record<string, unknown>;
       });
   }
   return { mission, requests, cleanup: () => rm(home, { recursive: true, force: true }) };
 }
 
-test("concurrent mission runners share a paginated Agent Workflows section and title their reusable workers", async () => {
+test("workers default to ephemeral threads and reuse them across turns without metadata RPCs", async () => {
+  const fx = await fixture();
+  try {
+    const mission = "abcdef12-0";
+    const workspace = await fx.mission(mission, { agents: ["reader"], title: "Survey the evidence" });
+    const requests = await fx.requests();
+    const starts = requests.filter(r => r.method === "thread/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].params).toMatchObject({
+      cwd: workspace, developerInstructions: "reader", approvalPolicy: "never", sandbox: "workspace-write", ephemeral: true,
+    });
+    expect(requests.filter(r => r.method === "turn/start").map(r => r.params.threadId))
+      .toEqual([`${mission}/reader`, `${mission}/reader`]);
+    expect(requests.filter(r => r.method.startsWith("threadSection/") ||
+      r.method === "thread/name/set" || r.method === "thread/section/move")).toEqual([]);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test("concurrent durable missions share a paginated Agent Workflows section and title their reusable workers", async () => {
   const fx = await fixture();
   try {
     const missions = await Promise.allSettled([
-      fx.mission("cafef00d-1", { title: "  Survey\n the\t evidence ", question: "ignored", agents: ["reader", "delayed"] }),
-      fx.mission("b01df00d-2", { title: false, question: "Compare sources", agents: ["reviewer"] }),
+      fx.mission("cafef00d-1", { title: "  Survey\n the\t evidence ", question: "ignored", agents: ["reader", "delayed"] }, true),
+      fx.mission("b01df00d-2", { title: false, question: "Compare sources", agents: ["reviewer"] }, true),
     ]);
     const workspaces = missions.map(mission => {
       if (mission.status === "rejected") throw mission.reason;
@@ -169,7 +195,9 @@ test("concurrent mission runners share a paginated Agent Workflows section and t
       expect(calls.filter(r => r.method === "threadSection/list").map(r => r.params.cursor))
         .toEqual([null, "second"]);
       for (const { params } of calls.filter(r => r.method === "thread/start")) {
-        expect(params).toMatchObject({ cwd: workspace, approvalPolicy: "never", sandbox: "workspace-write" });
+        expect(params).toMatchObject({
+          cwd: workspace, approvalPolicy: "never", sandbox: "workspace-write", ephemeral: false,
+        });
         const agent = params.developerInstructions;
         const mission = basename(workspace);
         const threadId = `${mission}/${agent}`;
@@ -194,7 +222,7 @@ test("concurrent mission runners share a paginated Agent Workflows section and t
 test("unsupported sections and an unanswered title RPC leave subsequent worker turns usable", async () => {
   const fx = await fixture(true);
   try {
-    await fx.mission("12345678-3", { title: " ", agents: ["reader", "timeout"] });
+    await fx.mission("12345678-3", { title: " ", agents: ["reader", "timeout"] }, true);
     const requests = await fx.requests();
     expect(requests.filter(r => r.method === "threadSection/list")).toHaveLength(1);
     expect(requests.some(r => r.method === "threadSection/create" || r.method === "thread/section/move")).toBe(false);

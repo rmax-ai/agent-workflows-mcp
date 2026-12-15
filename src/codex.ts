@@ -508,7 +508,9 @@ class CodexTurn implements BackendTurn {
   }
 }
 
-export function createCodexBackend(missionId: string, input: Readonly<Record<string, Json>>): Backend {
+export function createCodexBackend(
+  missionId: string, input: Readonly<Record<string, Json>>, persist = false,
+): Backend {
   const label = shortText(input.title, 100) || shortText(input.question, 100);
   const mission = missionId.slice(0, 8);
   let server: AppServer | undefined;
@@ -543,7 +545,7 @@ export function createCodexBackend(missionId: string, input: Readonly<Record<str
         config.model === "analyst" ? process.env.WORKFLOW_ANALYST_MODEL || undefined : config.model;
       const response = await app.rpc("thread/start", {
         model, cwd: workspace, developerInstructions: config.instructions,
-        approvalPolicy: "never", sandbox: "workspace-write",
+        approvalPolicy: "never", sandbox: "workspace-write", ephemeral: !persist,
       });
       const threadId = identifier(requiredRecord(response.thread, "thread/start thread").id, "thread ID");
       let total = zeroUsage;
@@ -553,11 +555,11 @@ export function createCodexBackend(missionId: string, input: Readonly<Record<str
         async start(input, onEvent, signal) {
           if (closing) throw new Error("Codex backend closed");
           if (app.turns.has(threadId)) throw new Error("Codex session already has an active turn");
-          firstPrompt ??= shortText(input.prompt, 100);
+          if (persist) firstPrompt ??= shortText(input.prompt, 100);
           const turn = new CodexTurn(app, threadId, onEvent, signal, total, usage => { total = usage; });
           app.turns.set(threadId, turn);
           await turn.start(input, config.effort, () => {
-            if (metadataStarted) return;
+            if (!persist || metadataStarted) return;
             metadataStarted = true;
             const name = `${label || firstPrompt || "Workflow mission"} · ${mission} · ${shortText(config.id, 32)}`;
             trackMetadata(setThreadMetadata(app, turn, "thread/name/set", { threadId, name }));
