@@ -27,8 +27,8 @@ type TurnSnapshot = {
 const eventPageSize = 100;
 const stopGraceMs = 2_500;
 const replyTimeoutMs = 31_000;
-const workspaceRoot = resolve(process.env.SWARM_WORKSPACE_ROOT ||
-  join(homedir(), ".local", "state", "codex-swarm-mcp", "missions"));
+const workspaceRoot = resolve(process.env.WORKFLOW_WORKSPACE_ROOT ||
+  join(homedir(), ".local", "state", "agent-workflow-runner", "missions"));
 const runner = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./runner.ts" : "./runner.js", import.meta.url));
 
 function errorText(error: unknown): string {
@@ -227,7 +227,7 @@ class Mission {
 }
 
 const missions = new Map<string, Mission>();
-const server = new McpServer({ name: "codex-swarm-mcp", version: "0.1.0" });
+const server = new McpServer({ name: "agent-workflow-runner", version: "0.1.0" });
 const transport = new StdioServerTransport();
 let shutdown: Promise<void> | undefined;
 
@@ -259,33 +259,33 @@ const id = z.string().min(1);
 const nonBlank = z.string().refine(value => value.trim().length > 0, "Expected nonempty text");
 const decision = z.object({ turnId: nonBlank, action: z.enum(["continue", "narrow", "stop"]) }).strict();
 
-server.registerTool("swarm_start", {
+server.registerTool("workflow_start", {
   description: "Start a trusted local JavaScript workflow in its own mission process.",
   inputSchema: { code: z.string(), input: z.record(z.unknown()) },
 }, ({ code, input }) => reply(async () => {
   if (shutdown) throw new Error("MCP server is shutting down");
   if (process.platform === "win32") throw new Error("Missions require POSIX process groups");
-  const swarmId = randomUUID();
+  const missionId = randomUUID();
   await mkdir(workspaceRoot, { recursive: true, mode: 0o700 });
-  const workspace = await mkdtemp(join(workspaceRoot, `${swarmId}-`));
+  const workspace = await mkdtemp(join(workspaceRoot, `${missionId}-`));
   await Promise.all(["notes", "data", "artifacts"].map(name => mkdir(join(workspace, name), { mode: 0o700 })));
   if (shutdown) throw new Error("MCP server is shutting down");
-  const mission = new Mission(swarmId, workspace, code, input as Record<string, Json>);
-  missions.set(swarmId, mission);
-  return { swarmId, status: mission.status };
+  const mission = new Mission(missionId, workspace, code, input as Record<string, Json>);
+  missions.set(missionId, mission);
+  return { missionId, status: mission.status };
 }));
 
-server.registerTool("swarm_inspect", {
+server.registerTool("workflow_inspect", {
   description: "Inspect mission state and events after the exclusive sequence cursor.",
   annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: { swarmId: id, after: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() },
-}, ({ swarmId, after = 0 }) => reply(() => missionFor(swarmId).inspect(after)));
+  inputSchema: { missionId: id, after: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() },
+}, ({ missionId, after = 0 }) => reply(() => missionFor(missionId).inspect(after)));
 
-server.registerTool("swarm_steer", {
+server.registerTool("workflow_steer", {
   description: "Queue a mission directive or budget decision, or await native turn steering acknowledgment.",
-  inputSchema: { swarmId: id, text: nonBlank.optional(), turnId: nonBlank.optional(), decision: decision.optional() },
-}, ({ swarmId, text, turnId, decision }) => reply(async () => {
-  const mission = missionFor(swarmId);
+  inputSchema: { missionId: id, text: nonBlank.optional(), turnId: nonBlank.optional(), decision: decision.optional() },
+}, ({ missionId, text, turnId, decision }) => reply(async () => {
+  const mission = missionFor(missionId);
   const requestId = randomUUID();
   if (turnId !== undefined) {
     if (text === undefined || decision !== undefined) throw new Error("Targeted steering requires text alone with turnId");
@@ -295,17 +295,17 @@ server.registerTool("swarm_steer", {
   return { status: await mission.steer({ kind: "directive", requestId, text, decision }) };
 }));
 
-server.registerTool("swarm_stop", {
+server.registerTool("workflow_stop", {
   description: "Interrupt a mission and stop its process without removing artifacts.",
-  inputSchema: { swarmId: id },
-}, ({ swarmId }) => reply(async () => ({ status: await missionFor(swarmId).stop() })));
+  inputSchema: { missionId: id },
+}, ({ missionId }) => reply(async () => ({ status: await missionFor(missionId).stop() })));
 
-server.registerTool("swarm_artifact_get", {
+server.registerTool("workflow_artifact_get", {
   description: "Read a mission artifact as UTF-8 text or base64-encoded bytes.",
   annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: { swarmId: id, id },
-}, ({ swarmId, id }) => reply(async () => {
-  const mission = missionFor(swarmId);
+  inputSchema: { missionId: id, id },
+}, ({ missionId, id }) => reply(async () => {
+  const mission = missionFor(missionId);
   const bytes = await createArtifacts(mission.workspace, mission.id).get(id);
   try {
     return { id, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };

@@ -2,7 +2,7 @@ import Ajv from "ajv";
 import { createArtifacts } from "./artifacts";
 import type {
   AgentConfig, AskInput, Backend, BackendSession, BackendTurn, BudgetDecision, Control, Json,
-  RuntimeEvent, Steering, Swarm, Turn, TurnResult, Usage,
+  RuntimeEvent, Steering, Turn, TurnResult, Usage, Workflow,
 } from "./contract";
 
 type RuntimeOptions = {
@@ -306,7 +306,7 @@ export function createRuntime({ id, workspace, input, backend, emit }: RuntimeOp
     };
   }
 
-  const swarm: Swarm = {
+  const workflow: Workflow = {
     input: missionInput,
     artifacts,
     agent(config) {
@@ -367,7 +367,7 @@ export function createRuntime({ id, workspace, input, backend, emit }: RuntimeOp
   };
 
   return {
-    swarm: Object.freeze(swarm),
+    workflow: Object.freeze(workflow),
     queueDirective(text: string) {
       requireText(text, "Directive");
       if (!stopped) directives.push(text);

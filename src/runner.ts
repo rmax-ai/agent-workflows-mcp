@@ -1,10 +1,10 @@
 import { createCodexBackend } from "./codex";
-import type { Json, MissionCommand, MissionMessage, Swarm } from "./contract";
+import type { Json, MissionCommand, MissionMessage, Workflow } from "./contract";
 import { createRuntime } from "./runtime";
 
 type Terminal = Extract<MissionMessage, { kind: "terminal" }>;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
-  new (argument: string, body: string) => (swarm: Swarm) => Promise<unknown>;
+  new (argument: string, body: string) => (workflow: Workflow) => Promise<unknown>;
 
 let runtime: ReturnType<typeof createRuntime> | undefined;
 let backend: ReturnType<typeof createCodexBackend> | undefined;
@@ -47,7 +47,7 @@ async function start(command: Extract<MissionCommand, { kind: "start" }>) {
       backend,
       emit: event => send({ kind: "event", event }),
     });
-    const value = await new AsyncFunction("swarm", command.code)(runtime.swarm);
+    const value = await new AsyncFunction("workflow", command.code)(runtime.workflow);
     if (terminal) return;
     const serialized = value === undefined ? "null" : JSON.stringify(value);
     if (serialized === undefined) throw new TypeError("Workflow output must be JSON serializable");

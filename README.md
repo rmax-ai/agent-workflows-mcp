@@ -1,6 +1,6 @@
-# Codex Swarm MCP
+# Agent Workflow Runner
 
-Swarm runs trusted local JavaScript workflows through a Bun stdio MCP server. Each mission runs in its own process and can coordinate multiple Codex workers.
+Agent Workflow Runner runs trusted local JavaScript workflows through a Bun stdio MCP server. Each mission runs in its own process and can coordinate multiple Codex workers.
 
 ## Run locally
 
@@ -18,22 +18,26 @@ From the source checkout, run `bun src/server.ts`. After building, run `bun dist
 Add the server to your Codex MCP configuration.
 
 ```toml
-[mcp_servers.swarm]
+[mcp_servers.agent_workflows]
 command = "/absolute/path/to/bun"
-args = ["/absolute/path/to/codex-swarm-mcp/dist/server.js"]
+args = ["/absolute/path/to/checkout/dist/server.js"]
 
-[mcp_servers.swarm.env]
-SWARM_WORKSPACE_ROOT = "/absolute/path/to/private/missions"
+[mcp_servers.agent_workflows.env]
+WORKFLOW_WORKSPACE_ROOT = "/absolute/path/to/private/missions"
 ```
 
-For a non-interactive parent, explicitly approve the tools it will use from this trusted local server. A parent submitting and fetching reports can allow `swarm_start`, `swarm_inspect`, and `swarm_artifact_get` using `enabled_tools` and `default_tools_approval_mode = "approve"` on this server. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp)
+For a non-interactive parent, explicitly approve the tools it will use from this trusted local server. A parent submitting and fetching reports can allow `workflow_start`, `workflow_inspect`, and `workflow_artifact_get` using `enabled_tools` and `default_tools_approval_mode = "approve"` on this server. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp)
+
+When upgrading an existing integration, move its Bun server settings and approvals under `[mcp_servers.agent_workflows]`. Update tool calls and allowlists to the `workflow_*` names, use `missionId` in MCP payloads, and use `workflow` in submitted JavaScript. Use the `WORKFLOW_` prefix for every environment variable listed below.
+
+Set `WORKFLOW_WORKSPACE_ROOT` to your previous workspace directory if you want new missions stored alongside existing files. Inspect existing files directly on disk. A restarted MCP server can inspect only missions started in its current process. New worker conversations appear under **Agent Workflows**, and existing conversations stay in their current section.
 
 | Environment variable | Purpose |
 | --- | --- |
-| `SWARM_WORKSPACE_ROOT` | Parent directory for private mission workspaces. Defaults to `~/.local/state/codex-swarm-mcp/missions`. Each workspace contains `notes/`, `data/`, and `artifacts/`. |
-| `SWARM_CODEX_BIN` | Codex CLI executable, default `codex` on PATH. The backend starts `codex app-server --listen stdio://` on the first agent turn. Codex App Server ships with the OpenAI Codex CLI. [Codex App Server source](https://github.com/openai/codex/tree/main/codex-rs/app-server) |
-| `SWARM_CODEX_PROXY` | Set to `1` to invoke `codex app-server proxy`. The mission owns the proxy child, and the proxy's upstream server has its own lifecycle. |
-| `SWARM_SCOUT_MODEL`, `SWARM_ANALYST_MODEL` | Resolve the workflow aliases `scout` and `analyst` to model names. An unset alias uses the Codex default. Other names pass through to Codex. |
+| `WORKFLOW_WORKSPACE_ROOT` | Parent directory for private mission workspaces. Defaults to `~/.local/state/agent-workflow-runner/missions`. Each workspace contains `notes/`, `data/`, and `artifacts/`. |
+| `WORKFLOW_CODEX_BIN` | Codex CLI executable, default `codex` on PATH. The backend starts `codex app-server --listen stdio://` on the first agent turn. Codex App Server ships with the OpenAI Codex CLI. [Codex App Server source](https://github.com/openai/codex/tree/main/codex-rs/app-server) |
+| `WORKFLOW_CODEX_PROXY` | Set to `1` to invoke `codex app-server proxy`. The mission owns the proxy child, and the proxy's upstream server has its own lifecycle. |
+| `WORKFLOW_SCOUT_MODEL`, `WORKFLOW_ANALYST_MODEL` | Resolve the workflow aliases `scout` and `analyst` to model names. An unset alias uses the Codex default. Other names pass through to Codex. |
 
 The workflow runs as the local user and can use Bun APIs, the filesystem, and inherited credentials. Submit code you trust to run with that access. Codex agent threads separately request `workspace-write` and `approvalPolicy: "never"`. Workflow stdout is discarded and stderr goes to the MCP client's diagnostic stream. Mission status and event history live in the current server process. Workspace files survive mission stop and MCP disconnect.
 
@@ -43,17 +47,17 @@ Successful calls return JSON in a text content item. Tool errors include a JSON 
 
 | Tool | Arguments and result |
 | --- | --- |
-| `swarm_start` | `{code, input}` starts a mission and returns `{swarmId, status}` immediately after launching the runner. `code` is a JavaScript async function body with `swarm` as its sole argument. `input` is a JSON object exposed read-only as `swarm.input`. Return a JSON-serializable workflow result. |
-| `swarm_inspect` | `{swarmId, after?}` returns status, events, turn summaries, aggregate usage, artifact references, and terminal output or error when present. The first event has sequence `1`. Poll with `nextAfter` as the exclusive `after` cursor. Drain pages while `hasMore` is true. Turn summaries and usage always cover the whole mission. |
-| `swarm_steer` | `{swarmId, text}` queues a directive. `{swarmId, decision: {turnId, action}}` queues a budget decision for a pending escalation. `action` is `continue`, `narrow`, or `stop`. You can include a directive with a decision. A queue operation returns `queued` or `inactive`. `{swarmId, turnId, text}` waits for native turn steering and returns `accepted`, `inactive`, or `unsupported`. |
-| `swarm_stop` | `{swarmId}` requests interruption and waits for process exit. A blocked runner and local descendants are killed when the grace period expires. Stopped missions remain inspectable. |
-| `swarm_artifact_get` | `{swarmId, id}` returns `{id, text}` for UTF-8 data or `{id, base64}` for binary data. Use the artifact ID from inspection or the workflow output. |
+| `workflow_start` | `{code, input}` starts a mission and returns `{missionId, status}` immediately after launching the runner. `code` is a JavaScript async function body with `workflow` as its sole argument. `input` is a JSON object exposed read-only as `workflow.input`. Return a JSON-serializable workflow result. |
+| `workflow_inspect` | `{missionId, after?}` returns status, events, turn summaries, aggregate usage, artifact references, and terminal output or error when present. The first event has sequence `1`. Poll with `nextAfter` as the exclusive `after` cursor. Drain pages while `hasMore` is true. Turn summaries and usage always cover the whole mission. |
+| `workflow_steer` | `{missionId, text}` queues a directive. `{missionId, decision: {turnId, action}}` queues a budget decision for a pending escalation. `action` is `continue`, `narrow`, or `stop`. You can include a directive with a decision. A queue operation returns `queued` or `inactive`. `{missionId, turnId, text}` waits for native turn steering and returns `accepted`, `inactive`, or `unsupported`. |
+| `workflow_stop` | `{missionId}` requests interruption and waits for process exit. A blocked runner and local descendants are killed when the grace period expires. Stopped missions remain inspectable. |
+| `workflow_artifact_get` | `{missionId, id}` returns `{id, text}` for UTF-8 data or `{id, base64}` for binary data. Use the artifact ID from inspection or the workflow output. |
 
 Status is `running`, `stopping`, `completed`, `failed`, or `interrupted`. An ordinary checkpoint takes the next already queued directive. An escalation checkpoint waits for outstanding decisions for up to 30 seconds. A directive queued while an escalation checkpoint waits can accompany the budget decision.
 
 A mission uses one local Codex App Server process when running directly, with a persistent session per agent. Independent agents can work concurrently. Turns for the same agent run in order. `turn.events()` streams events from the beginning of that turn and `turn.result()` resolves with its status, text, validated structured output when requested, usage, and tool failures when the backend reports them. Required App Server RPCs have a 30-second timeout. Server requests for interactive assistance are unsupported. Native steering depends on the active turn and the App Server version. [Codex App Server protocol](https://learn.chatgpt.com/docs/app-server)
 
-Swarm worker conversations appear together in the native **Swarm** sidebar section on clients that support thread sections. Each worker keeps its own mission workspace and gets a short title based on the initial `input.title`, `input.question`, or first prompt, followed by the first eight characters of the mission ID and the agent ID. The runner reuses an existing **Swarm** section and coordinates initial creation with other runners through a file lock in the server's Codex home. Title and section updates are best-effort. Older App Servers can still run workers if they lack either capability.
+Workflow worker conversations appear together in the native **Agent Workflows** sidebar section on clients that support thread sections. Each worker keeps its own mission workspace and gets a short title based on the initial `input.title`, `input.question`, or first prompt, followed by the first eight characters of the mission ID and the agent ID. The runner reuses an existing **Agent Workflows** section and coordinates initial creation with other runners through a file lock in the server's Codex home. Title and section updates are best-effort. Older App Servers can still run workers if they lack either capability.
 
 Usage is the latest reported token snapshot per turn, summed across mission turns. A turn reports `null` until Codex supplies counts. Aggregate usage is `null` until a turn has reported a snapshot. Snapshot timing makes budgets best-effort. Soft budgets emit overruns and continue. Hard budgets attempt interruption at the threshold. Escalation budgets emit an escalation for a parent decision. Workflow code interprets `narrow` and `continue` at a checkpoint. A `stop` decision also asks the runtime to interrupt the affected turn if it is still active.
 
@@ -63,7 +67,7 @@ The canonical workflow starts two independent researchers, checks their evidence
 
 The SDK's file methods operate on the mission's `artifacts/` directory. `put(name, data)` writes UTF-8 text or bytes. `id(name)` validates an existing file and returns its mission-scoped reference. `get(id)` reads bytes by reference.
 
-Use an authenticated local Codex CLI to run the repeatable experiments from the repository root.
+Use an authenticated local Codex CLI to run the repeatable experiments from the repository root. Set `WORKFLOW_EXPERIMENT_ENTRYPOINT=dist/server.js` to exercise the built MCP server.
 
 ```sh
 bun scripts/experiments.ts execution
@@ -81,6 +85,6 @@ Run the parent smoke check before starting a live experiment.
 bun run smoke:parent
 ```
 
-This launches an authenticated Codex parent and a local MCP server, then verifies a start, completed inspection, and matching artifact fetch. The parent uses model inference and the fixture starts zero worker turns. By default the command uses a temporary mission workspace and approval overrides scoped to this invocation. Run `bun run smoke:parent --configured` to test your existing `mcp_servers.swarm` entry and its approval settings. That mode uses the configured mission storage.
+This launches an authenticated Codex parent and a local MCP server, then verifies a start, completed inspection, and matching artifact fetch. The parent uses model inference and the fixture starts zero worker turns. By default the command uses a temporary mission workspace and approval overrides scoped to this invocation. Run `bun run smoke:parent --configured` to test your `mcp_servers.agent_workflows` entry and its approval settings. That mode uses the configured mission storage.
 
 Hard interruption and process shutdown also have deterministic contract tests.

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "codex-swarm-mcp",
+      "name": "agent-workflow-runner",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1",
         "ajv": "8",

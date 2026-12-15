@@ -7,8 +7,8 @@ import type { Json, MissionCommand, MissionMessage } from "../src/contract";
 
 const runner = fileURLToPath(new URL("../src/runner.ts", import.meta.url));
 const workflow = `
-  const agents = swarm.input.agents.map(id =>
-    swarm.agent({ id, model: "scout", instructions: id }));
+  const agents = workflow.input.agents.map(id =>
+    workflow.agent({ id, model: "scout", instructions: id }));
   return await Promise.all(agents.map(async agent => {
     const first = await agent.ask({ prompt: "First prompt\\nwith context" }).result();
     const second = await agent.ask({ prompt: "Follow-up" }).result();
@@ -23,7 +23,7 @@ import { createInterface } from "node:readline";
 
 const home = process.env.STUB_HOME;
 const unsupported = process.env.STUB_UNSUPPORTED === "1";
-const section = { id: "swarm-section", name: "Swarm" };
+const section = { id: "workflow-section", name: "Agent Workflows" };
 const sectionFile = join(home, "section");
 const log = join(home, "rpc.ndjson");
 const workspace = process.cwd();
@@ -79,7 +79,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "threadSection/create":
       // Capture the absent state before committing so overlapping initial lookups
       // can race even though the fixture uses a single file as its store.
-      if (existsSync(sectionFile)) throw new Error("Swarm already exists");
+      if (existsSync(sectionFile)) throw new Error("Agent Workflows section already exists");
       setTimeout(() => {
         writeFileSync(sectionFile, "", { flag: "wx" });
         reply({ section });
@@ -103,7 +103,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 `;
 
 async function fixture(unsupported = false) {
-  const home = await mkdtemp(join(tmpdir(), "swarm-codex-test-"));
+  const home = await mkdtemp(join(tmpdir(), "workflow-codex-test-"));
   const executable = join(home, "codex-stub");
   await writeFile(executable, `#!${process.execPath}\n${stub}`, { mode: 0o700 });
   async function mission(id: string, input: Record<string, Json>) {
@@ -115,7 +115,7 @@ async function fixture(unsupported = false) {
       cwd: workspace,
       env: {
         ...process.env, STUB_HOME: home,
-        SWARM_CODEX_BIN: executable, SWARM_CODEX_PROXY: "0", STUB_UNSUPPORTED: unsupported ? "1" : "0",
+        WORKFLOW_CODEX_BIN: executable, WORKFLOW_CODEX_PROXY: "0", STUB_UNSUPPORTED: unsupported ? "1" : "0",
       },
       stdin: "ignore", stdout: "ignore", stderr: "inherit",
       ipc(message: MissionMessage) {
@@ -150,7 +150,7 @@ async function fixture(unsupported = false) {
   return { mission, requests, cleanup: () => rm(home, { recursive: true, force: true }) };
 }
 
-test("concurrent mission runners share a paginated Swarm section and title their reusable workers", async () => {
+test("concurrent mission runners share a paginated Agent Workflows section and title their reusable workers", async () => {
   const fx = await fixture();
   try {
     const missions = await Promise.allSettled([
@@ -163,7 +163,7 @@ test("concurrent mission runners share a paginated Swarm section and title their
     });
     const requests = await fx.requests();
     expect(requests.filter(r => r.method === "threadSection/create").map(r => r.params))
-      .toEqual([{ name: "Swarm" }]);
+      .toEqual([{ name: "Agent Workflows" }]);
     for (const workspace of workspaces) {
       const calls = requests.filter(r => r.workspace === workspace);
       expect(calls.filter(r => r.method === "threadSection/list").map(r => r.params.cursor))
@@ -181,7 +181,7 @@ test("concurrent mission runners share a paginated Swarm section and title their
         expect(titles).toEqual(agent === "delayed" ? [expected, expected] : [expected]);
         const moves = threadCalls.filter(r => r.method === "thread/section/move");
         expect(moves.map(r => r.params.sectionId))
-          .toEqual(Array(agent === "delayed" ? 2 : 1).fill("swarm-section"));
+          .toEqual(Array(agent === "delayed" ? 2 : 1).fill("workflow-section"));
         expect(threadCalls.filter(r => r.method === "turn/start")).toHaveLength(2);
       }
       expect(calls.filter(r => r.method === "thread/start")).toHaveLength(workspace === workspaces[0] ? 2 : 1);

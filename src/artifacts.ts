@@ -110,7 +110,7 @@ function artifactStore(workspace: string, missionId: string) {
       }
       return withRoot(async (directory, verify) => {
         const path = join(directory, name);
-        const temp = join(directory, `.swarm-${randomUUID()}.tmp`);
+        const temp = join(directory, `.workflow-${randomUUID()}.tmp`);
         await verify();
         const file = await open(temp, "wx", 0o600);
         try {

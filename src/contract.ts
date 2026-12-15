@@ -42,7 +42,7 @@ export interface Artifacts {
   get(id: string): Promise<Uint8Array>;
   id(name: string): Promise<string>;
 }
-export interface Swarm {
+export interface Workflow {
   readonly input: Readonly<Record<string, Json>>;
   agent(config: AgentConfig): { ask(input: AskInput): Turn };
   checkpoint(state: Json): Promise<Control>;

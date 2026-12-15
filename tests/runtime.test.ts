@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 async function workspace() {
-  const path = await mkdtemp(join(tmpdir(), "swarm-contract-"));
+  const path = await mkdtemp(join(tmpdir(), "workflow-contract-"));
   workspaces.push(path);
   await mkdir(join(path, "artifacts"));
   return path;
@@ -57,7 +57,7 @@ async function setup() {
     id: "contract", workspace: await workspace(), input: { question: "Q", nested: { value: 1 } },
     backend, emit: event => events.push(event),
   });
-  const agent = (id: string) => runtime.swarm.agent({ id, model: "scout", instructions: "Research" });
+  const agent = (id: string) => runtime.workflow.agent({ id, model: "scout", instructions: "Research" });
   return { runtime, agent, events, sessions, prompts, interrupted };
 }
 
@@ -66,7 +66,7 @@ test("agents are lazy and persistent, and terminal results and event streams can
   const first = agent("first");
   const second = agent("second");
   expect(sessions).toEqual([]);
-  expect(Object.isFrozen(runtime.swarm.input.nested)).toBe(true);
+  expect(Object.isFrozen(runtime.workflow.input.nested)).toBe(true);
   const turn = first.ask({ prompt: "one" });
   const results = await Promise.all([
     turn.result(),
@@ -104,14 +104,14 @@ test("budget policies expose usage, overrun, escalation and interruption", async
   expect((await worker.ask({ prompt: "escalate", budget: { tokens: 2, policy: "escalate" } }).result()).status).toBe("completed");
   const escalation = events.find(x => x.type === "budget/escalation");
   expect(escalation?.turnId).toBeDefined();
-  const checkpoint = runtime.swarm.checkpoint({ phase: "review" });
+  const checkpoint = runtime.workflow.checkpoint({ phase: "review" });
   runtime.queueDirective("Narrow scope");
   expect(runtime.queueDecision({ turnId: escalation!.turnId!, action: "narrow" })).toBe(true);
   expect(await checkpoint).toEqual({
     directive: "Narrow scope",
     budgetDecisions: [{ turnId: escalation!.turnId!, action: "narrow" }],
   });
-  expect(await runtime.swarm.checkpoint(null)).toEqual({ budgetDecisions: [] });
+  expect(await runtime.workflow.checkpoint(null)).toEqual({ budgetDecisions: [] });
   expect((await worker.ask({ prompt: "hold", budget: { tokens: 10, policy: "hard" } }).result()).status).toBe("interrupted");
   expect(interrupted).toEqual(["budget"]);
   expect(events.filter(x => x.type === "budget/overrun").length).toBeGreaterThanOrEqual(2);

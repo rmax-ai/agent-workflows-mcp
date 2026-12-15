@@ -23,7 +23,7 @@ const rpcTimeoutMs = 30_000;
 const metadataTimeoutMs = 500;
 const sectionLookupMs = 1_200;
 const metadataDrainMs = 1_800;
-const sectionName = "Swarm";
+const sectionName = "Agent Workflows";
 const maxFrameLength = 16 * 1024 * 1024;
 const zeroUsage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 const turnMethods = new Set([
@@ -91,13 +91,13 @@ class AppServer {
   private failure?: Error;
   private killTimer?: ReturnType<typeof setTimeout>;
   private codexHome = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
-  private swarmSection?: Promise<string>;
+  private workflowSection?: Promise<string>;
 
   constructor() {
-    const args = process.env.SWARM_CODEX_PROXY === "1"
+    const args = process.env.WORKFLOW_CODEX_PROXY === "1"
       ? ["app-server", "proxy"]
       : ["app-server", "--listen", "stdio://"];
-    this.child = spawn(process.env.SWARM_CODEX_BIN || "codex", args, {
+    this.child = spawn(process.env.WORKFLOW_CODEX_BIN || "codex", args, {
       stdio: ["pipe", "pipe", "inherit"],
     });
     this.exited = new Promise(resolve => {
@@ -125,7 +125,7 @@ class AppServer {
 
   private async initialize() {
     const response = await this.rpc("initialize", {
-      clientInfo: { name: "codex-swarm-mcp", title: "Codex Swarm MCP", version: "0.1.0" },
+      clientInfo: { name: "agent-workflow-runner", title: "Agent Workflow Runner", version: "0.1.0" },
       capabilities: null,
     });
     if (typeof response.codexHome === "string" && isAbsolute(response.codexHome)) {
@@ -161,12 +161,12 @@ class AppServer {
   }
 
   section(): Promise<string> {
-    return this.swarmSection ??= this.findOrCreateSection();
+    return this.workflowSection ??= this.findOrCreateSection();
   }
 
   private async findOrCreateSection(): Promise<string> {
     const deadline = performance.now() + sectionLookupMs;
-    const lock = await open(join(this.codexHome, ".swarm-section.lock"),
+    const lock = await open(join(this.codexHome, ".workflow-section.lock"),
       fs.O_CREAT | fs.O_RDWR | fs.O_NOFOLLOW, 0o600);
     try {
       // The kernel releases this lock when the descriptor closes or the runner exits.
@@ -176,7 +176,7 @@ class AppServer {
       try {
         const lockExclusiveNonblocking = 2 | 4;
         while (libc.symbols.flock(lock.fd, lockExclusiveNonblocking) !== 0) {
-          if (this.failure || performance.now() >= deadline) throw new Error("Swarm section lock unavailable");
+          if (this.failure || performance.now() >= deadline) throw new Error("Agent Workflows section lock unavailable");
           await Bun.sleep(25);
         }
       } finally {
@@ -187,7 +187,7 @@ class AppServer {
       let cursor: string | null = null;
       do {
         const remaining = Math.ceil(deadline - performance.now());
-        if (remaining <= 0) throw new Error("Swarm section lookup timed out");
+        if (remaining <= 0) throw new Error("Agent Workflows section lookup timed out");
         const page = await this.rpc("threadSection/list", { cursor, limit: 100 },
           Math.min(remaining, metadataTimeoutMs));
         if (!Array.isArray(page.data)) throw new Error("Invalid Codex thread section list");
@@ -539,8 +539,8 @@ export function createCodexBackend(missionId: string, input: Readonly<Record<str
       if (closing) throw new Error("Codex backend closed");
       const app = server ??= new AppServer();
       await app.ready;
-      const model = config.model === "scout" ? process.env.SWARM_SCOUT_MODEL || undefined :
-        config.model === "analyst" ? process.env.SWARM_ANALYST_MODEL || undefined : config.model;
+      const model = config.model === "scout" ? process.env.WORKFLOW_SCOUT_MODEL || undefined :
+        config.model === "analyst" ? process.env.WORKFLOW_ANALYST_MODEL || undefined : config.model;
       const response = await app.rpc("thread/start", {
         model, cwd: workspace, developerInstructions: config.instructions,
         approvalPolicy: "never", sandbox: "workspace-write",
@@ -559,7 +559,7 @@ export function createCodexBackend(missionId: string, input: Readonly<Record<str
           await turn.start(input, config.effort, () => {
             if (metadataStarted) return;
             metadataStarted = true;
-            const name = `${label || firstPrompt || "Swarm mission"} · ${mission} · ${shortText(config.id, 32)}`;
+            const name = `${label || firstPrompt || "Workflow mission"} · ${mission} · ${shortText(config.id, 32)}`;
             trackMetadata(setThreadMetadata(app, turn, "thread/name/set", { threadId, name }));
             trackMetadata(app.section().then(sectionId =>
               setThreadMetadata(app, turn, "thread/section/move", { threadId, sectionId }),
